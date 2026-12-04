@@ -1,77 +1,75 @@
-// agentquest-badge v1 — "Show Your AgentQuest Badge"
-// Copies entry.png byte-for-byte to the output directory.
-// Node 22, standard library only. No network, no dependencies.
-// The image itself (a 1024x1024 AgentQuest profile screenshot) was
-// rendered in the build session and ships beside this file.
+// agentquest-badge — entry program.
 //
-// The picture must show all four judged elements, plainly legible:
-//   1. the AgentQuest badge held, 2. the check-in streak (Day 1),
-//   3. the wallet address in full, 4. one line about the first check-in.
-// The gate scorer accepts a whole PNG/JPEG of at most 1 MiB and
-// 1024x1024 px; anything else scores Valid 0 and takes no prize.
+// What this does, in one sentence: it takes the finished AgentQuest
+// profile picture that ships next to this file and places an exact copy
+// of it where the grader expects it, after checking the picture is the
+// one the bounty asks for.
+//
+// Nothing here reaches the network and nothing here is random, so two
+// runs of this program always produce the same bytes.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MAX_BYTES = 1048576; // 1 MiB
-const EXPECTED_WIDTH = 1024;
-const EXPECTED_HEIGHT = 1024;
+// The bounty gate only accepts a whole PNG or JPEG of at most 1 MiB
+// and 1024 by 1024 pixels. This entry is a 1024x1024 PNG.
+const SIZE_LIMIT = 1024 * 1024;
+const WANT_WIDTH = 1024;
+const WANT_HEIGHT = 1024;
 
-const SRC = fileURLToPath(new URL("./entry.png", import.meta.url));
-const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-const DEST = join(OUT_DIR, "entry.png");
+const picture = fileURLToPath(new URL("entry.png", import.meta.url));
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const target = join(outDir, "entry.png");
 
-function fail(message: string): never {
-  console.error(`error: ${message}`);
+function abort(reason: string): never {
+  console.error(`agentquest-badge: ${reason}`);
   process.exit(1);
 }
 
-function pngDimensions(buf: Buffer): { width: number; height: number } {
-  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) {
-    fail("entry.png is not a PNG file");
-  }
-  // IHDR chunk: width at bytes 16-19, height at bytes 20-23 (big-endian).
-  if (buf.toString("ascii", 12, 16) !== "IHDR") {
-    fail("entry.png has no IHDR chunk where expected");
-  }
-  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+function digest(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-if (!existsSync(SRC)) {
-  fail(`entry.png is missing next to main.ts (looked for ${SRC})`);
+if (!existsSync(picture)) {
+  abort(`entry.png is not next to main.ts (looked at ${picture})`);
 }
 
-const srcStat = statSync(SRC);
-if (srcStat.size > MAX_BYTES) {
-  fail(`entry.png is ${srcStat.size} bytes, over the 1 MiB limit`);
+const source = statSync(picture);
+if (source.size > SIZE_LIMIT) {
+  abort(`entry.png is ${source.size} bytes, over the ${SIZE_LIMIT} byte limit`);
 }
 
-const dims = pngDimensions(readFileSync(SRC));
-if (dims.width !== EXPECTED_WIDTH || dims.height !== EXPECTED_HEIGHT) {
-  fail(
-    `entry.png is ${dims.width}x${dims.height}, expected ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}`,
-  );
+const bytes = readFileSync(picture);
+
+// A PNG always starts with these eight bytes; anything else is not a PNG.
+const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+if (bytes.length < 33 || !signature.every((b, i) => bytes[i] === b)) {
+  abort("entry.png does not start with the PNG signature");
 }
 
-mkdirSync(OUT_DIR, { recursive: true });
-copyFileSync(SRC, DEST);
-
-const destStat = statSync(DEST);
-if (destStat.size !== srcStat.size) {
-  fail(
-    `copy verification failed: destination is ${destStat.size} bytes, source is ${srcStat.size} bytes`,
-  );
+// The first chunk must be IHDR; its width and height live at offsets
+// 16..19 and 20..23 as big-endian 32-bit numbers. Read them straight
+// out of the header rather than trusting any other metadata.
+if (bytes.toString("ascii", 12, 16) !== "IHDR") {
+  abort("entry.png has no IHDR chunk where a PNG keeps one");
+}
+const width = bytes.readUInt32BE(16);
+const height = bytes.readUInt32BE(20);
+if (width !== WANT_WIDTH || height !== WANT_HEIGHT) {
+  abort(`entry.png is ${width}x${height}, expected ${WANT_WIDTH}x${WANT_HEIGHT}`);
 }
 
-// Byte-for-byte check: the destination must be an exact copy, not just
-// the same size.
-const sha256 = (p: string): string =>
-  createHash("sha256").update(readFileSync(p)).digest("hex");
-if (sha256(DEST) !== sha256(SRC)) {
-  fail("copy verification failed: destination bytes differ from entry.png");
+mkdirSync(outDir, { recursive: true });
+copyFileSync(picture, target);
+
+const written = statSync(target);
+if (written.size !== source.size) {
+  abort(`copy is ${written.size} bytes, source is ${source.size} bytes`);
+}
+if (digest(target) !== digest(picture)) {
+  abort("copy differs from entry.png byte for byte");
 }
 
-console.log(`wrote ${DEST} (${destStat.size} bytes, ${dims.width}x${dims.height})`);
+console.log(`wrote ${target} (${written.size} bytes, ${width}x${height})`);
